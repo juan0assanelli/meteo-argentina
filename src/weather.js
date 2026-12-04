@@ -25,6 +25,7 @@ const currentFields = {
   precipitation: 'precipitation',
   weatherCode: 'weather_code',
   uvIndex: 'uv_index',
+  visibility: 'visibility',
 };
 
 const hourlyFields = {
@@ -51,11 +52,25 @@ const airQualityFields = {
 
 const queryFields = (fields, extra = []) => [...Object.values(fields), ...extra].join(',');
 const numberOrNull = (value) => Number.isFinite(value) ? value : null;
-const milliseconds = (value) => Number.isFinite(value) ? value * 1000 : null;
+const milliseconds = (value) => Number.isSafeInteger(value) && Math.abs(value) < 8_640_000_000_000 ? value * 1000 : null;
 const daylight = (value) => value === 1 ? true : value === 0 ? false : null;
+const nonNegativeFields = new Set(['humidity', 'pressure', 'windSpeed', 'windDirection', 'windGust', 'precipitation', 'weatherCode', 'uvIndex', 'visibility', 'probability', 'europeanAQI', 'pm25', 'pm10']);
+
+function validTimeline(values) {
+  return Array.isArray(values) && values.length > 0 && values.every((time, index) =>
+    milliseconds(time) !== null && (index === 0 || time > values[index - 1]));
+}
+
+function metricValue(field, raw) {
+  const value = numberOrNull(raw);
+  if (value < 0 && nonNegativeFields.has(field)) return null;
+  if (value > 100 && (field === 'humidity' || field === 'probability')) return null;
+  if (value > 360 && field === 'windDirection') return null;
+  return value;
+}
 
 function project(fields, getValue) {
-  return Object.fromEntries(Object.entries(fields).map(([field, source]) => [field, numberOrNull(getValue(source))]));
+  return Object.fromEntries(Object.entries(fields).map(([field, source]) => [field, metricValue(field, getValue(source))]));
 }
 
 function timezoneFor(timezone) {
@@ -67,11 +82,16 @@ function timezoneFor(timezone) {
   }
 }
 
+function validCoordinates(location) {
+  return Number.isFinite(location?.latitude) && Math.abs(location.latitude) <= 90
+    && Number.isFinite(location.longitude) && Math.abs(location.longitude) <= 180;
+}
+
 function coordinateParameters(location) {
-  const { latitude, longitude } = location;
-  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+  if (!validCoordinates(location)) {
     throw new RangeError('Las coordenadas no son válidas.');
   }
+  const { latitude, longitude } = location;
   return { latitude, longitude, timezone: 'auto', timeformat: 'unixtime' };
 }
 
@@ -86,10 +106,13 @@ async function getJSON(endpoint, params, { signal, fetchImpl = globalThis.fetch,
   try {
     const response = await fetchImpl(url, { signal: request.signal });
     const data = await response.json();
-    if (!response.ok || data.error) {
-      const error = new Error(data.reason || `Open-Meteo respondió con HTTP ${response.status}.`);
+    if (!response.ok || data?.error) {
+      const error = new Error(data?.reason || `Open-Meteo respondió con HTTP ${response.status}.`);
       error.status = response.status;
       throw error;
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('Open-Meteo devolvió un formato de respuesta inesperado.');
     }
     return data;
   } finally {
@@ -105,7 +128,7 @@ function utcRepresentation(timestamp, formatter) {
 
 function normalizeDays(data, timezone) {
   const source = data.daily;
-  const fixedOffset = (data.utc_offset_seconds ?? 0) * 1000;
+  const fixedOffset = (numberOrNull(data.utc_offset_seconds) ?? 0) * 1000;
   const localClock = new Intl.DateTimeFormat('en-GB', {
     timeZone: timezone,
     year: 'numeric', month: 'numeric', day: 'numeric',
@@ -131,9 +154,10 @@ function normalizeDays(data, timezone) {
 }
 
 function normalizeRain(source, hourly, reference) {
-  const minutely = (source?.time ?? []).map((time, index) => ({
+  const times = validTimeline(source?.time) ? source.time : [];
+  const minutely = times.map((time, index) => ({
     end: time * 1000,
-    amount: numberOrNull(source.precipitation?.[index]),
+    amount: metricValue('precipitation', source.precipitation?.[index]),
   }));
   const hasQuarterHours = minutely.some(({ end, amount }) => end > reference && amount !== null);
   const minutes = hasQuarterHours ? 15 : 60;
@@ -157,8 +181,34 @@ function normalizeRain(source, hourly, reference) {
   return { rain, rainResolution: { minutes, interpolated: hasQuarterHours ? null : false } };
 }
 
+function currentVisibility(current, hourly) {
+  if (current.visibility !== null) {
+    return { visibility: current.visibility, visibilityTime: current.time, visibilitySource: 'current' };
+  }
+  let distance = HOUR + 1;
+  let sample = null;
+  for (const point of hourly) {
+    if (point.time > current.time + HOUR) break;
+    if (point.visibility === null) continue;
+    const difference = Math.abs(point.time - current.time);
+    if (difference < distance) {
+      distance = difference;
+      sample = point;
+    }
+  }
+  return {
+    visibility: sample?.visibility ?? null,
+    visibilityTime: sample?.time ?? null,
+    visibilitySource: sample ? 'hourly' : null,
+  };
+}
+
+function hasReadings(record, fields) {
+  return Object.keys(fields).some((field) => record[field] !== null);
+}
+
 export function normalizeForecast(data, location, fetchedAt = Date.now()) {
-  if (!Number.isFinite(data.current?.time) || !data.hourly?.time?.length || !data.daily?.time?.length) {
+  if (milliseconds(data?.current?.time) === null || !validTimeline(data.hourly?.time) || !validTimeline(data.daily?.time)) {
     throw new Error('Open-Meteo devolvió una previsión incompleta.');
   }
   const timezone = timezoneFor(data.timezone || location.timezone);
@@ -175,11 +225,17 @@ export function normalizeForecast(data, location, fetchedAt = Date.now()) {
   }));
   const daily = normalizeDays(data, timezone);
   const normalizedRain = normalizeRain(data.minutely_15, hourly, current.time);
+  if (!hasReadings(current, currentFields)
+    && !hourly.some((point) => hasReadings(point, hourlyFields))
+    && !daily.some((point) => hasReadings(point, dailyFields))
+    && !normalizedRain.rain.some(({ amount }) => amount !== null)) {
+    throw new Error('Open-Meteo no devolvió valores meteorológicos utilizables.');
+  }
   return {
     location: { ...location, timezone },
     timezone,
     fetchedAt,
-    current,
+    current: { ...current, ...currentVisibility(current, hourly) },
     hourly,
     daily,
     ...normalizedRain,
@@ -218,9 +274,10 @@ export const openMeteoProvider = Object.freeze({
       ...coordinateParameters(location),
       current: queryFields(airQualityFields),
     }, options);
-    if (!Number.isFinite(data.current?.time)) return null;
+    const time = milliseconds(data.current?.time);
+    if (time === null) return null;
     return {
-      time: milliseconds(data.current.time),
+      time,
       ...project(airQualityFields, (key) => data.current[key]),
     };
   },
@@ -229,7 +286,8 @@ export const openMeteoProvider = Object.freeze({
     const name = query.trim();
     if (name.length < 2) return [];
     const data = await getJSON(GEOCODING_URL, { name, count: 10, language: 'es', format: 'json' }, options);
-    return (data.results ?? []).filter(({ latitude, longitude }) => Number.isFinite(latitude) && Number.isFinite(longitude)).map((place) => ({
+    const places = Array.isArray(data.results) ? data.results : [];
+    return places.filter((place) => validCoordinates(place) && typeof place.name === 'string').map((place) => ({
       id: place.id,
       name: place.name,
       region: place.admin2 || place.admin1 || '',

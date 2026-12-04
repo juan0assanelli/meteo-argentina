@@ -1,0 +1,13 @@
+{
+  "name": "meteo-argentina",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Estación meteorológica doméstica para Android",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node server.mjs",
+    "test": "node --test"
+  }
+}

@@ -1,4 +1,5 @@
-const CACHE_VERSION = 'e7e1ffc7aed4';
+// Incrementa esta versión al publicar cambios en los recursos precargados.
+const CACHE_VERSION = '0.1.0';
 const scope = new URL(self.registration.scope);
 const cachePrefix = `meteo-argentina:${scope.pathname}:`;
 const cacheName = `${cachePrefix}${CACHE_VERSION}`;
@@ -27,18 +28,8 @@ const indexURL = new URL('./index.html', scope).href;
 const indexPath = new URL(indexURL).pathname;
 
 async function serveShell(request, key) {
-  const cache = await caches.open(cacheName);
-  if (CACHE_VERSION !== 'dev') return (await cache.match(key)) || fetch(request);
-
-  try {
-    const response = await fetch(request);
-    if (response.ok) await cache.put(key, response.clone()).catch(() => undefined);
-    return response;
-  } catch (error) {
-    const saved = await cache.match(key);
-    if (saved) return saved;
-    throw error;
-  }
+  const saved = await caches.match(key, { cacheName }).catch(() => undefined);
+  return saved || fetch(request);
 }
 
 self.addEventListener('install', (event) => {

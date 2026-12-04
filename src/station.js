@@ -23,6 +23,7 @@ export function createStation() {
   let keepAwake = false;
 
   async function syncLock() {
+    if (lock?.released) lock = null;
     if (!keepAwake || document.visibilityState !== 'visible') {
       if (lock) {
         const previous = lock;
@@ -39,7 +40,7 @@ export function createStation() {
       current.addEventListener('release', () => {
         if (lock === current) lock = null;
       }, {once: true});
-      if (!keepAwake) await syncLock();
+      if (!keepAwake || document.visibilityState !== 'visible') await syncLock();
     } catch {
       // The next visible update retries if the platform permits it.
     } finally {
@@ -62,6 +63,7 @@ export function createStation() {
       || (settings.theme === 'sun' && (hasSun ? now < day.sunrise || now >= day.sunset : scheduledNight));
     const resting = settings.station && settings.rest && inWindow(localClock, settings.restStart, settings.restEnd);
     document.body.dataset.theme = dark || resting ? 'dark' : 'light';
+    document.body.dataset.dim = String(resting || (dark && settings.dimAtNight));
     document.body.dataset.station = String(settings.station);
     document.body.dataset.resting = String(resting);
     document.body.dataset.orientation = settings.orientation;

@@ -26,6 +26,7 @@ function getFormatters(weather, options) {
   });
   const offsetClock = new Intl.DateTimeFormat('es-ES', { timeZone, timeZoneName: 'shortOffset' });
   const day = new Intl.DateTimeFormat('es-ES', { timeZone, day: 'numeric', month: 'short' });
+  const shortDay = new Intl.DateTimeFormat('es-ES', { timeZone, day: '2-digit', month: '2-digit' });
   const weekday = new Intl.DateTimeFormat('es-ES', { timeZone, weekday: 'short' });
   const localDate = new Intl.DateTimeFormat('es-ES', { timeZone, dateStyle: 'short' });
   const fahrenheit = options.temperatureUnit === 'fahrenheit' || options.temperatureUnit === '°F';
@@ -48,6 +49,7 @@ function getFormatters(weather, options) {
     clock: time => Number.isFinite(time) ? clock.format(time) : '—',
     fullClock,
     date: time => Number.isFinite(time) ? day.format(time) : '—',
+    shortDate: time => Number.isFinite(time) ? shortDay.format(time) : '—',
     day: time => Number.isFinite(time) ? localDate.format(time) : '—',
     weekday: time => Number.isFinite(time) ? weekday.format(time).replace(/\.$/, '') : '—',
     at: (time, now) => {
@@ -56,7 +58,10 @@ function getFormatters(weather, options) {
       return day.format(time) === day.format(now) ? label : `${label} del ${day.format(time)}`;
     },
     temp, precip, tempUnit, precipUnit,
-    temperature: (value, short = false) => number(temp(value), short ? '°' : ` ${tempUnit}`),
+    temperature: (value, short = false) => {
+      const degrees = temp(value);
+      return number(short && degrees !== null ? Math.round(degrees) : degrees, short ? '°' : ` ${tempUnit}`);
+    },
     amount: value => number(precip(value), ` ${precipUnit}`),
     intensity: value => number(precip(value), ` ${precipUnit}/h`),
     wind: value => number(Number.isFinite(value) ? value * windFactor : null, ` ${windUnit}`),
@@ -75,7 +80,7 @@ function panelHeading({ id, title, subtitle, glyph, ranges, activeRange }) {
   return `<div class="weather-chart-heading">
     <div class="weather-chart-title">
       <span class="weather-chart-icon" aria-hidden="true">${icon(glyph, 23)}</span>
-      <div><h2 id="${id}">${title}</h2><p>${subtitle}</p></div>
+      <div><h2 id="${id}">${title}</h2>${subtitle ? `<p>${subtitle}</p>` : ''}</div>
     </div>
     ${ranges ? `<div class="weather-range" role="group" aria-label="Horizonte de previsión">
       ${ranges.map(range => `<button type="button" data-range="${range}" aria-label="${range} horas" aria-pressed="${range === activeRange}">${range} h</button>`).join('')}
@@ -193,9 +198,9 @@ function renderResponsiveGraph(container, render) {
   observer.observe(container);
 }
 
-function drawInteractiveGraph(container, { status, active, geometry, points, axes, art, labelFor, detailFor, accessibleLabel }) {
-  container.innerHTML = `<div class="weather-graph" role="group" aria-label="${accessibleLabel}" style="width:${geometry.width}px;height:${graphHeight}px">
-      <svg width="${geometry.width}" height="${graphHeight}" viewBox="0 0 ${geometry.width} ${graphHeight}" aria-hidden="true">${axes}${art}</svg>
+function drawInteractiveGraph(container, { status, active, geometry, points, axes, art, background = '', labelFor, detailFor, accessibleLabel, height = graphHeight }) {
+  container.innerHTML = `<div class="weather-graph" role="group" aria-label="${accessibleLabel}" style="width:${geometry.width}px;height:${height}px">
+      <svg width="${geometry.width}" height="${height}" viewBox="0 0 ${geometry.width} ${height}" aria-hidden="true">${background}${axes}${art}</svg>
       ${graphButtons(points, geometry, labelFor, active)}
     </div>`;
   const graph = container.firstElementChild;
@@ -247,78 +252,78 @@ function rainSummary(result, formatter, range) {
     if (!result.complete) return 'Los datos disponibles no indican episodios por encima del umbral en el período consultado.';
     return result.intervals.every(point => point.amount === 0)
       ? `No se esperan precipitaciones durante las próximas ${range} h.`
-      : `No se prevén episodios por encima del umbral en las próximas ${range} h.`;
+      : `Se prevén cantidades por debajo del umbral de episodio durante las próximas ${range} h.`;
   }
-  if (episode.ongoing) return episode.endBounded
-    ? `El modelo sitúa un episodio de lluvia en curso, con final estimado a las ${formatter.at(episode.end, result.now)}.`
-    : 'El modelo sitúa un episodio de lluvia en curso. El final queda fuera de los datos disponibles.';
-  if (!episode.startBounded) return 'Se prevé precipitación en el período. Los datos no permiten acotar el inicio del episodio.';
-  const start = formatter.at(episode.start, result.now);
-  return `Se espera lluvia dentro de unos ${duration(episode.remainingMinutes)}, a partir de las ${start}.`;
+  const start = episode.ongoing
+    ? 'El modelo indica lluvia en curso'
+    : episode.startBounded ? `Se espera que empiece a llover a las ${formatter.at(episode.start, result.now)}` : 'El inicio estimado de la lluvia queda fuera de los datos disponibles';
+  const end = episode.endBounded
+    ? `, con final estimado a las ${formatter.at(episode.end, result.now)}.`
+    : '. El final del episodio queda fuera de los datos disponibles.';
+  const peakStart = formatter.at(episode.peakStart, result.now);
+  const peakEnd = formatter.at(episode.peakTime, result.now);
+  const peak = episode.peakStart >= result.now ? 'La mayor intensidad se espera' : 'El modelo sitúa el pico';
+  return `${start}${end} ${peak} entre las ${peakStart} y las ${peakEnd}.`;
 }
 
 function rainEpisodeFacts(result, formatter) {
   const episode = result.nextEpisode;
-  if (!episode) return [fact('Acumulado previsto', formatter.amount(result.accumulated)), fact('Probabilidad máxima', formatter.probability(result.probability))].join('');
+  if (!episode) return [fact('Acumulado disponible', formatter.amount(result.accumulated)), fact('Probabilidad máxima', formatter.probability(result.probability))].join('');
   return [
-    fact('Inicio estimado', episode.startBounded ? formatter.at(episode.start, result.now) : 'Fuera del período disponible'),
-    fact('Fin estimado', episode.endBounded ? formatter.at(episode.end, result.now) : 'Fuera del período disponible'),
-    fact('Pico previsto', `${formatter.at(episode.peakTime, result.now)} · ${formatter.intensity(episode.peakIntensity)}`),
     fact('Acumulado del episodio', `${episode.startBounded && episode.endBounded ? '' : '≥ '}${formatter.amount(episode.accumulated)}`),
     fact('Duración estimada', `${episode.startBounded && episode.endBounded ? '' : '≥ '}${duration(episode.durationMinutes)}`),
+    fact('Intensidad máxima', formatter.intensity(episode.peakIntensity)),
     fact('Probabilidad máxima', formatter.probability(episode.probability)),
   ].join('');
 }
 
 export function renderRain(panel, weather, options = {}) {
   const id = `rain-${++chartSequence}`;
-  const formatter = getFormatters(weather, options);
+  const formatter = getFormatters(weather, { ...options, precipitationUnit: 'mm' });
   function draw(range) {
     const now = options.now ?? Date.now();
     const result = analyzeRain(weather, { now, hours: range, threshold: options.rainThreshold ?? 0.1 });
     const resolution = weather.rainResolution;
-    const method = resolution?.interpolated
-      ? `Intervalos de ${resolution.minutes} min interpolados por Open-Meteo a partir del modelo horario.`
-      : resolution?.minutes === 15 && resolution.interpolated == null
-        ? 'La serie de 15 min puede incluir datos horarios interpolados por Open-Meteo.'
-        : resolution?.minutes ? `Intervalos de ${resolution.minutes} min del modelo de Open-Meteo.` : 'Intervalos del modelo de Open-Meteo.';
+    const sourceMinutes = Number.isFinite(resolution?.minutes) ? resolution.minutes : null;
+    const method = sourceMinutes === 15
+      ? resolution.interpolated === false ? 'Datos de Open-Meteo cada 15 min.' : 'La serie de 15 min puede incluir datos horarios interpolados por Open-Meteo.'
+      : sourceMinutes ? `Sin datos de 15 min. Intervalos de ${sourceMinutes} min del modelo de Open-Meteo.` : 'Resolución del modelo sin confirmar.';
     const others = result.episodes.filter(episode => episode !== result.nextEpisode);
     const coverage = result.complete ? '' : ' Cobertura parcial de datos en este horizonte.';
     panel.innerHTML = `<article class="weather-chart-card" aria-labelledby="${id}">
-      ${panelHeading({ id, title: 'Lluvia en detalle', subtitle: 'Intensidad y episodios previstos', glyph: 'cloud-rain', ranges: rainRanges, activeRange: range })}
+      ${panelHeading({ id, title: 'Lluvia en detalle', subtitle: 'Precipitación prevista por intervalo', glyph: 'cloud-rain', ranges: rainRanges, activeRange: range })}
       <p class="weather-chart-summary">${rainSummary(result, formatter, range)}</p>
       <div class="weather-rain-body">
-        <dl class="weather-rain-facts">${rainEpisodeFacts(result, formatter)}</dl>
         <div class="weather-chart-content">
-          <div class="weather-chart-unit">Intensidad (${formatter.precipUnit}/h)</div>
+          <div class="weather-chart-unit">Precipitación (mm${sourceMinutes ? ` en ${sourceMinutes} min` : ' por intervalo'})</div>
           <div class="weather-graph-scroll"></div>
           <p class="weather-graph-selection" id="${id}-value" aria-live="polite"></p>
         </div>
+        <dl class="weather-rain-facts">${rainEpisodeFacts(result, formatter)}</dl>
       </div>
       ${others.length ? `<details class="weather-chart-expand"><summary>Episodios posteriores (${others.length})</summary>
         <ul>${others.map(episode => `<li>${formatter.at(episode.start, now)} ${episode.endBounded ? `a ${formatter.at(episode.end, now)}` : 'en adelante'} · ${formatter.amount(episode.accumulated)} · pico de ${formatter.intensity(episode.peakIntensity)}</li>`).join('')}</ul></details>` : ''}
-      <p class="weather-chart-note">${method} La probabilidad corresponde a la previsión horaria.${coverage}</p>
+      <p class="weather-chart-note">${method} El color indica intensidad equivalente en mm/h. La probabilidad corresponde a la previsión horaria.${coverage}</p>
     </article>`;
     connectRanges(panel, range, draw, options.onRangeChange);
     const scroll = panel.querySelector('.weather-graph-scroll');
     const points = result.intervals;
-    if (!points.some(point => Number.isFinite(point.intensity))) {
-      scroll.innerHTML = chartPlaceholder('Intensidad sin datos en este período.');
+    if (!points.some(point => Number.isFinite(point.amount))) {
+      scroll.innerHTML = chartPlaceholder('Precipitación sin datos en este período.');
       return;
     }
-    const values = points.map(point => formatter.precip(point.intensity)).filter(Number.isFinite);
-    const scale = chartScale(values, { zero: true, minSpan: formatter.precipUnit === 'pulg' ? 0.04 : 1 });
+    const values = points.map(point => point.amount).filter(Number.isFinite);
+    const scale = chartScale(values, { zero: true, minSpan: 0.25 });
     const first = points[0];
     const last = points.at(-1);
     const title = point => `${formatter.at(point.start, now)} a ${formatter.at(point.end, now)}`;
     const status = panel.querySelector('.weather-graph-selection');
     renderResponsiveGraph(scroll, active => {
-      const geometry = graphGeometry(scroll, points.length, options.compact ? 14 : 18);
+      const geometry = graphGeometry(scroll, points.length, options.compact ? 19 : 23);
       const barWidth = Math.min(52, Math.max(3, geometry.spacing - Math.min(6, geometry.spacing * 0.28)));
       const bars = points.map((point, index) => {
-        const valid = Number.isFinite(point.intensity);
-        const value = formatter.precip(point.intensity);
-        const height = valid ? Math.max(2, plotBottom - scale.y(value)) : 5;
+        const valid = Number.isFinite(point.amount);
+        const height = valid ? Math.max(0, plotBottom - scale.y(point.amount)) : 5;
         const level = valid ? rainIntensityLevel(point.intensity).id : 'missing';
         return `<rect data-shape="${index}" class="weather-rain-bar rain-${level}" x="${geometry.x(index) - barWidth / 2}" y="${plotBottom - height}" width="${barWidth}" height="${height}" rx="${Math.min(4, barWidth / 3)}"/>`;
       }).join('');
@@ -326,8 +331,8 @@ export function renderRain(panel, weather, options = {}) {
         status, active, geometry, points,
         axes: graphAxes(geometry, scale, points, point => point.start, formatter),
         art: `${bars}${currentMarker(geometry, now, first.start, last.end)}`,
-        labelFor: point => `${title(point)}, ${formatter.intensity(point.intensity)}, ${formatter.amount(point.amount)} acumulados, probabilidad ${formatter.probability(point.probability)}`,
-        detailFor: point => `<strong>${title(point)}</strong><span>${formatter.intensity(point.intensity)}${point.intensity > 0 ? ` · ${rainIntensityLevel(point.intensity).label}` : ''}</span><span>${formatter.amount(point.amount)} acumulados</span><span>${formatter.probability(point.probability)} de probabilidad</span>`,
+        labelFor: point => `${title(point)}, ${formatter.amount(point.amount)} en el intervalo, intensidad equivalente ${formatter.intensity(point.intensity)}, probabilidad ${formatter.probability(point.probability)}`,
+        detailFor: point => `<strong>${title(point)}</strong><span>${formatter.amount(point.amount)} en el intervalo</span><span>${formatter.intensity(point.intensity)}${point.intensity > 0 ? ` · ${rainIntensityLevel(point.intensity).label}` : ''}</span><span>${formatter.probability(point.probability)} de probabilidad</span>`,
         accessibleLabel: 'Barras de precipitación por intervalo. Usa las flechas para recorrerlas.',
       });
     });
@@ -337,11 +342,8 @@ export function renderRain(panel, weather, options = {}) {
 
 function temperatureSummary(result, formatter, now) {
   const messages = [];
-  if (result.max) messages.push(`La máxima prevista del período es de ${formatter.temperature(result.max.temperature)} a las ${formatter.at(result.max.time, now)}.`);
-  if (result.overnightMin) messages.push(`La mínima nocturna será de ${formatter.temperature(result.overnightMin.temperature)} a las ${formatter.at(result.overnightMin.time, now)}.`);
-  else if (result.min) messages.push(`La mínima prevista será de ${formatter.temperature(result.min.temperature)} a las ${formatter.at(result.min.time, now)}.`);
-  if (result.warmup) messages.push(`La temperatura empezará a subir hacia las ${formatter.at(result.warmup.time, now)}.`);
-  if (result.coldestFeelsLike && result.coldestFeelsLike.feelsLike < 5) messages.push(`La sensación térmica bajará a ${formatter.temperature(result.coldestFeelsLike.feelsLike)} a las ${formatter.at(result.coldestFeelsLike.time, now)}.`);
+  if (result.max) messages.push(`Máxima prevista de ${formatter.temperature(result.max.temperature)} a las ${formatter.at(result.max.time, now)}.`);
+  if (result.min) messages.push(`Mínima prevista de ${formatter.temperature(result.min.temperature)} a las ${formatter.at(result.min.time, now)}.`);
   return messages.join(' ') || 'No hay previsión térmica disponible para este período.';
 }
 
@@ -365,6 +367,21 @@ function temperaturePaths(points, geometry, scale, valueAt) {
   }));
 }
 
+function temperatureDaylight(points, geometry) {
+  return points.map((point, index) => {
+    if (typeof point.isDay !== 'boolean') return '';
+    const phase = point.isDay ? 'day' : 'night';
+    return `<rect class="weather-temp-${phase}" x="${geometry.x(index) - geometry.spacing / 2}" y="${plotTop}" width="${geometry.spacing}" height="${plotHeight}"/>`;
+  }).join('');
+}
+
+function temperatureIcons(points, geometry) {
+  const every = Math.max(2, geometry.every);
+  return points.map((point, index) => index % every === 0 && Number.isFinite(point.weatherCode)
+    ? `<g class="weather-hour-icon" transform="translate(${geometry.x(index) - 13}, ${plotBottom + 25})">${weatherIcon(point.weatherCode, { night: point.isDay === false, size: 26 })}</g>`
+    : '').join('');
+}
+
 export function renderTemperature(panel, weather, options = {}) {
   const id = `temperature-${++chartSequence}`;
   const formatter = getFormatters(weather, options);
@@ -375,7 +392,11 @@ export function renderTemperature(panel, weather, options = {}) {
     panel.innerHTML = `<article class="weather-chart-card" aria-labelledby="${id}">
       ${panelHeading({ id, title: 'Temperatura por horas', subtitle: 'Evolución y sensación térmica', glyph: 'thermometer', ranges: temperatureRanges, activeRange: range })}
       <p class="weather-chart-summary">${temperatureSummary(result, formatter, now)}</p>
-      <div class="weather-temp-legend" aria-hidden="true"><span class="weather-chart-unit">${formatter.tempUnit}</span><span><i></i> Temperatura</span><span><i></i> Sensación térmica</span></div>
+      <div class="weather-temp-legend"><span class="weather-chart-unit">${formatter.tempUnit}</span>
+        <span><i class="weather-key-temperature" aria-hidden="true"></i>Temperatura</span>
+        <span><i class="weather-key-feels" aria-hidden="true"></i>Sensación térmica</span>
+        ${points.some(point => typeof point.isDay === 'boolean') ? '<span><i class="weather-key-day" aria-hidden="true"></i>Día</span><span><i class="weather-key-night" aria-hidden="true"></i>Noche</span>' : ''}
+      </div>
       <div class="weather-graph-scroll"></div>
       <p class="weather-graph-selection" id="${id}-value" aria-live="polite"></p>
       ${points.length && !options.compact ? `<details class="weather-chart-expand weather-hours-expand">
@@ -413,16 +434,17 @@ export function renderTemperature(panel, weather, options = {}) {
       const lines = [...tempPaths.map(path => `<path class="weather-temp-line" d="${path.line}"/>`),
         ...feelsPaths.map(path => `<path class="weather-feels-line" d="${path.line}"/>`)].join('');
       drawInteractiveGraph(scroll, {
-        status, active, geometry, points,
+        status, active, geometry, points, height: graphHeight + 23,
+        background: temperatureDaylight(points, geometry),
         axes: graphAxes(geometry, scale, points, point => point.time, formatter),
-        art: `<defs><linearGradient id="${id}-fill" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox"><stop offset="0" class="weather-temp-fill-top"/><stop offset="1" class="weather-temp-fill-bottom"/></linearGradient></defs>${areas}${lines}${labels}${currentMarker(geometry, now, points[0].time - hour / 2, points.at(-1).time + hour / 2)}`,
-        labelFor: point => `${formatter.at(point.time, now)}, ${formatter.temperature(point.temperature)}, sensación ${formatter.temperature(point.feelsLike)}`,
-        detailFor: point => `<strong>${formatter.at(point.time, now)}</strong><span>${formatter.temperature(point.temperature)}${point === result.max ? ' · máxima' : point === result.min ? ' · mínima' : ''}</span><span>Sensación ${formatter.temperature(point.feelsLike)}</span>`,
+        art: `<defs><linearGradient id="${id}-fill" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox"><stop offset="0" class="weather-temp-fill-top"/><stop offset="1" class="weather-temp-fill-bottom"/></linearGradient></defs>${areas}${lines}${labels}${currentMarker(geometry, now, points[0].time - hour / 2, points.at(-1).time + hour / 2)}${temperatureIcons(points, geometry)}`,
+        labelFor: point => `${formatter.at(point.time, now)}, ${formatter.temperature(point.temperature)}, sensación ${formatter.temperature(point.feelsLike)}, ${weatherLabel(point.weatherCode)}${typeof point.isDay === 'boolean' ? point.isDay ? ', día' : ', noche' : ''}`,
+        detailFor: point => `<strong>${formatter.at(point.time, now)}</strong><span>${formatter.temperature(point.temperature)}${point === result.max ? ' · máxima' : point === result.min ? ' · mínima' : ''}</span><span>Sensación ${formatter.temperature(point.feelsLike)}</span><span>${weatherLabel(point.weatherCode)}</span>`,
         accessibleLabel: 'Curvas de temperatura y sensación térmica. Usa las flechas para recorrer las horas.',
       });
     });
   }
-  draw(temperatureRanges.includes(options.range) ? options.range : 12);
+  draw(temperatureRanges.includes(options.range) ? options.range : 24);
 }
 
 function hourlyTable(points, formatter, includeDate = false) {
@@ -444,21 +466,37 @@ function selectedDayMarkup(day, weather, formatter) {
     ${points.length ? hourlyTable(points, formatter) : chartPlaceholder('No hay previsión por horas para esta fecha.')}`;
 }
 
+function dailyTemperatureRange(day, forecastMin, forecastMax, formatter) {
+  const valid = Number.isFinite(day.min) && Number.isFinite(day.max) && day.max >= day.min;
+  const span = forecastMax - forecastMin || 1;
+  const left = valid ? (day.min - forecastMin) * 100 / span : 0;
+  const width = valid ? (day.max - day.min) * 100 / span : 0;
+  return `<span class="weather-daily-extremes">
+    <span class="weather-daily-low">${formatter.temperature(day.min, true)}</span>
+    <span class="weather-daily-track${valid ? '' : ' is-missing'}"><span style="--range-left:${left}%;--range-width:${width}%"></span></span>
+    <span class="weather-daily-high">${formatter.temperature(day.max, true)}</span>
+  </span>`;
+}
+
 export function renderDaily(panel, weather, options = {}) {
   const id = `daily-${++chartSequence}`;
   const formatter = getFormatters(weather, options);
   const now = options.now ?? Date.now();
   const today = formatter.day(now);
-  const days = weather.daily.filter(day => !options.compact || formatter.day(day.time) !== today).slice(0, options.compact ? 5 : 10);
-  panel.innerHTML = `<article class="weather-chart-card weather-daily-card${options.compact ? ' is-compact' : ''}" aria-labelledby="${id}">
-    ${panelHeading({ id, title: 'Próximos días', subtitle: options.compact ? 'Previsión de cinco días' : 'Previsión diaria y por horas', glyph: 'calendar-days' })}
-    ${days.length ? `<div class="weather-daily-grid">
-      ${days.map((day, index) => `<button type="button" class="weather-daily-button" data-day="${index}" aria-expanded="false" aria-controls="${id}-detail">
-        <strong>${formatter.day(day.time) === today ? 'Hoy' : formatter.weekday(day.time)}</strong>
-        <span>${formatter.date(day.time)}</span>
-        ${weatherIcon(day.weatherCode, { size: 31 })}
-        <span class="weather-daily-extremes" aria-label="Máxima ${formatter.temperature(day.max)}, mínima ${formatter.temperature(day.min)}">${formatter.temperature(day.max, true)}${options.compact ? '/' : ' / '}${formatter.temperature(day.min, true)}</span>
-        ${options.compact ? '' : `<small>Lluvia ${formatter.probability(day.probability)} · ${formatter.amount(day.precipitation)}</small><small>Viento ${formatter.wind(day.windSpeed)}</small>`}
+  const days = weather.daily.filter(day => day.time > now && formatter.day(day.time) !== today).slice(0, 7);
+  const bounds = days.flatMap(day => [day.min, day.max]).filter(Number.isFinite);
+  const forecastMin = bounds.length ? Math.min(...bounds) : 0;
+  const forecastMax = bounds.length ? Math.max(...bounds) : 0;
+  panel.innerHTML = `<article class="weather-chart-card weather-daily-card" aria-labelledby="${id}">
+    ${panelHeading({ id, title: 'Próximos 7 días', glyph: 'calendar-days' })}
+    ${days.length ? `<div class="weather-daily-head" aria-hidden="true"><span>Día</span><span></span><span>Precip.</span><span>Mín. / máx.</span></div>
+    <div class="weather-daily-grid">
+      ${days.map((day, index) => `<button type="button" class="weather-daily-button" data-day="${index}" aria-expanded="false" aria-controls="${id}-detail"
+        aria-label="${formatter.weekday(day.time)} ${formatter.date(day.time)}, ${weatherLabel(day.weatherCode)}, mínima ${formatter.temperature(day.min)}, máxima ${formatter.temperature(day.max)}, ${formatter.probability(day.probability)} de probabilidad de precipitación, ${formatter.amount(day.precipitation)} previstos">
+        <span class="weather-daily-day"><strong>${formatter.weekday(day.time)}</strong><small>${formatter.shortDate(day.time)}</small></span>
+        ${Number.isFinite(day.weatherCode) ? weatherIcon(day.weatherCode, { size: 28 }) : '<span aria-hidden="true">—</span>'}
+        <span class="weather-daily-rain"><strong>${formatter.probability(day.probability)}</strong><small>${formatter.amount(day.precipitation)}</small></span>
+        ${dailyTemperatureRange(day, forecastMin, forecastMax, formatter)}
       </button>`).join('')}
     </div><div class="weather-day-detail" id="${id}-detail" hidden></div>` : chartPlaceholder('Previsión diaria sin datos.')}
   </article>`;

@@ -2,38 +2,33 @@ import { openMeteoProvider, windDirection } from './weather.js';
 import { icon, weatherIcon, weatherLabel } from './icons.js';
 import { renderRain, renderTemperature, renderDaily, updateChartTime } from './charts.js';
 import { mountRadar } from './radar.js';
-import { renderAlerts, getLocalAlerts } from './alerts.js';
+import { renderAlerts } from './alerts.js';
 import { createStation, timeZoneFor } from './station.js';
 import { loadSettings, saveSettings, locationKey, readWeather, saveWeather } from './storage.js';
 
-const views = [
-  ['inicio', 'Inicio', 'home'],
-  ['detalle', 'Detalle', 'chart'],
-  ['radar', 'Radar', 'radar'],
-  ['alertas', 'Alertas', 'bell'],
-  ['ajustes', 'Ajustes', 'settings'],
-];
+const views = new Set(['inicio', 'detalle', 'radar', 'alertas', 'ajustes']);
 const settings = loadSettings();
 const station = createStation();
 const app = document.querySelector('#app');
 const hero = document.querySelector('#hero');
 const main = document.querySelector('#main');
-const navigation = document.querySelector('#navigation');
 const sources = document.querySelector('#sources');
 
 let weather = readWeather(settings.location);
 let route = currentRoute();
 let weatherError = '';
 let storageError = '';
+let cacheError = '';
 let pending = false;
 let retryCount = 0;
 let retryTimer;
+let refreshAt = 0;
 let request;
 let clearView;
 let clockID = '';
 let displayedDay;
 let rainRange = 6;
-let temperatureRange = 12;
+let temperatureRange = 24;
 let installPrompt;
 let waitingWorker;
 let updating = false;
@@ -48,7 +43,6 @@ const temperatureNumber = value => number(finite(value) && settings.temperatureU
 const temperatureSymbol = () => settings.temperatureUnit === 'fahrenheit' ? 'F' : 'C';
 const temperatureText = value => finite(value) ? `${temperatureNumber(value)}°${temperatureSymbol()}` : '—';
 const wind = value => finite(value) ? `${number(value * ({'km/h': 1, mph: 0.621371, 'm/s': 1 / 3.6}[settings.windUnit] ?? 1), settings.windUnit === 'm/s' ? 1 : 0)} ${settings.windUnit}` : '—';
-const precipitation = value => finite(value) ? `${number(settings.precipitationUnit === 'in' ? value / 25.4 : value, settings.precipitationUnit === 'in' ? 2 : 1)} ${settings.precipitationUnit === 'in' ? 'pulg' : 'mm'}` : '—';
 const percentage = value => finite(value) ? `${number(value)} %` : '—';
 
 function time(value, options = {}) {
@@ -74,7 +68,7 @@ function locationName(location = settings.location) {
 
 function currentRoute() {
   const hash = location.hash.slice(1);
-  return views.some(([id]) => id === hash) ? hash : 'inicio';
+  return views.has(hash) ? hash : 'inicio';
 }
 
 function chartOptions() {
@@ -100,9 +94,11 @@ function status() {
 }
 
 function renderHero() {
+  const active = hero.contains(document.activeElement) ? document.activeElement.dataset.heroFocus : '';
   const current = weather?.current;
   const day = today();
   const dataStatus = status();
+  const atHome = route === 'inicio';
   displayedDay = localDay(Date.now());
   const rays = Array.from({length: 24}, (_, index) => `<path d="M0 -9 0 -18" transform="rotate(${index * 15})"/>`).join('');
   hero.innerHTML = `
@@ -117,41 +113,36 @@ function renderHero() {
     </div>
     <div class="hero-top">
       <div class="brand"><span class="brand-mark">${icon('sun', 19)}</span><span>Meteo Argentina</span></div>
-      <div class="hero-time"><span id="clock-date" class="clock-date"></span><span class="clock">${icon('clock', 17)}<time id="clock"></time></span></div>
+      <div class="hero-tools">
+        <div class="hero-time"><span id="clock-date" class="clock-date"></span><span class="clock">${icon('clock', 17)}<time id="clock"></time></span></div>
+        <div class="hero-actions">
+          <button type="button" class="hero-action" data-refresh data-hero-focus="refresh" aria-label="Actualizar previsión" title="Actualizar previsión" aria-disabled="${pending || !navigator.onLine}">${icon('refresh', 20)}</button>
+          <button type="button" class="hero-action" data-route="${atHome ? 'ajustes' : 'inicio'}" data-hero-focus="navigation" aria-label="${atHome ? 'Abrir ajustes' : 'Volver a inicio'}" title="${atHome ? 'Ajustes' : 'Inicio'}">${icon(atHome ? 'settings' : 'home', 20)}</button>
+        </div>
+      </div>
     </div>
     <div class="hero-content">
       <div class="hero-reading">
-        <button class="location-line" type="button" data-route="ajustes" aria-label="Cambiar ubicación. ${escape(locationName())}">${icon('pin', 19)}<span>${escape(locationName())}</span>${icon('chevron-down', 16)}</button>
+        <button class="location-line" type="button" data-route="ajustes" data-hero-focus="location" aria-label="Cambiar ubicación. ${escape(locationName())}">${icon('pin', 19)}<span>${escape(locationName())}</span>${icon('chevron-down', 16)}</button>
         <div class="hero-temperature"><span class="temperature">${temperatureNumber(current?.temperature)}${finite(current?.temperature) ? `<small>°${temperatureSymbol()}</small>` : ''}</span>${current ? weatherIcon(current.weatherCode, {night: current.isDay === false, size: 118}) : ''}</div>
         <div class="hero-extrema"><span>Máx. <strong>${temperatureText(day?.max)}</strong></span><span>Mín. <strong>${temperatureText(day?.min)}</strong></span></div>
       </div>
       <div class="hero-condition">
         <strong class="condition">${current ? weatherLabel(current.weatherCode) : 'Tiempo actual'}</strong>
         <span class="feels-like">Sensación térmica <strong>${temperatureText(current?.feelsLike)}</strong></span>
-        <div class="weather-freshness" data-status="${dataStatus.type}">${icon(dataStatus.type === 'offline' ? 'wifi-off' : 'refresh', 14)}<span>${dataStatus.label}${weather ? ` · <time title="Última actualización" datetime="${new Date(weather.fetchedAt).toISOString()}">${time(weather.fetchedAt, {day: 'numeric', month: 'short'})}</time>` : ''}</span></div>
+        <div class="weather-freshness" data-status="${dataStatus.type}" role="status">${icon(dataStatus.type === 'offline' ? 'wifi-off' : 'refresh', 14)}<span>${pending && dataStatus.type === 'live' ? 'Actualizando' : dataStatus.label}${weather ? ` · <time title="Última actualización" datetime="${new Date(weather.fetchedAt).toISOString()}">${time(weather.fetchedAt, {day: 'numeric', month: 'short'})}</time>` : ''}</span></div>
       </div>
     </div>
-    ${settings.station ? `<button type="button" class="station-exit" data-exit-station>${icon('x', 16)} Salir del modo estación</button>` : ''}`;
+    ${settings.station ? `<button type="button" class="station-exit" data-exit-station data-hero-focus="exit">${icon('x', 16)} Salir del modo estación</button>` : ''}`;
 
   clockID = '';
   updateClock();
-}
-
-function renderNavigation() {
-  const alerts = weather ? getLocalAlerts(weather, settings.alerts, Date.now(), {rainThreshold: settings.rainThreshold}) : [];
-  navigation.innerHTML = views.map(([id, label, name]) => `<button type="button" class="tab-button" data-route="${id}" ${route === id ? 'aria-current="page"' : ''}>
-    ${icon(name, 23)} <span>${label}</span>${id === 'alertas' && alerts?.length ? '<span class="tab-dot" aria-label="Con alertas locales"></span>' : ''}
-  </button>`).join('');
+  if (active) hero.querySelector(`[data-hero-focus="${active}"]`)?.focus({preventScroll: true});
 }
 
 function renderSources() {
-  sources.innerHTML = `<span>Pronóstico de <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> · Aire de <a href="https://atmosphere.copernicus.eu/" target="_blank" rel="noopener">CAMS</a> · Localidades de <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a></span>
+  sources.innerHTML = `<span>Pronóstico de <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> · Localidades de <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a></span>
     <a href="https://commons.wikimedia.org/wiki/File:VistadelLagoNahuelHuapi.jpg" target="_blank" rel="noopener">Nahuel Huapi · Ezarate · CC BY-SA 3.0</a>`;
-}
-
-function airLabel(index) {
-  if (!finite(index)) return '—';
-  return ['Buena', 'Aceptable', 'Moderada', 'Mala', 'Muy mala', 'Extremadamente mala'][Math.min(5, Math.max(0, Math.ceil(index / 20) - 1))];
 }
 
 function metric(name, value, label, note) {
@@ -166,38 +157,46 @@ function metricsMarkup() {
   const direction = windDirection(current?.windDirection);
   const pressure = current?.pressure;
   const pressureText = finite(pressure) ? `${number(settings.pressureUnit === 'inHg' ? pressure / 33.8638867 : pressure, settings.pressureUnit === 'inHg' ? 2 : 0)} ${settings.pressureUnit}` : '—';
-  const air = weather?.airQuality;
   const uv = current?.uvIndex;
   return `<section class="metrics-grid" aria-label="Condiciones actuales">
     ${metric('droplet', percentage(current?.humidity), 'Humedad', 'Relativa')}
     ${metric('wind', wind(current?.windSpeed), `Viento${direction && direction !== '—' ? ` (${escape(direction)})` : ''}`, `Ráfagas ${wind(current?.windGust)}`)}
     ${metric('gauge', pressureText, 'Presión', 'Nivel del mar')}
     ${metric('sun', number(uv, 1), 'Índice UV', finite(day?.uvIndex) ? `Máx. ${number(day.uvIndex, 1)} hoy` : 'Intensidad solar')}
-    ${metric('leaf', airLabel(air?.europeanAQI), 'Calidad del aire', finite(air?.europeanAQI) ? `ICA europeo ${number(air.europeanAQI)} · ${time(air.time, localDay(air.time) === localDay(Date.now()) ? {} : {day: 'numeric', month: 'short'})}` : 'Sin dato disponible')}
   </section>`;
+}
+
+function daylightDuration(day) {
+  if (!finite(day?.sunrise) || !finite(day?.sunset) || day.sunset < day.sunrise) return '—';
+  const minutes = Math.round((day.sunset - day.sunrise) / 60_000);
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
 function todayMarkup() {
   const daily = today();
+  const current = weather?.current;
+  const visibilityMeters = current?.visibility;
+  const visibility = !finite(visibilityMeters) ? '—' : visibilityMeters < 1_000
+    ? `${number(visibilityMeters)} m` : `${number(visibilityMeters / 1_000, 1)} km`;
+  const visibilityLabel = current?.visibilitySource === 'hourly' ? `Visibilidad · ${time(current.visibilityTime)}` : 'Visibilidad';
   return `<section class="today-card" aria-labelledby="today-title">
-    <div class="section-heading">${icon('calendar-days', 23)}<h2 id="today-title">Previsión del día</h2></div>
+    <div class="section-heading">${icon('sun', 23)}<h2 id="today-title">Luz solar y visibilidad</h2></div>
     <div class="today-grid">
-      <div class="today-weather">${finite(daily?.weatherCode) ? weatherIcon(daily.weatherCode, {size: 55}) : ''}<span>${daily ? weatherLabel(daily.weatherCode) : 'Tiempo previsto'}</span><strong>${temperatureText(daily?.max)} / ${temperatureText(daily?.min)}</strong></div>
       <div class="today-reading">${icon('sunrise', 21)}<span>Amanecer</span><strong>${time(daily?.sunrise)}</strong></div>
       <div class="today-reading">${icon('sunset', 21)}<span>Atardecer</span><strong>${time(daily?.sunset)}</strong></div>
-      <div class="today-reading">${icon('cloud-rain', 21)}<span>Probabilidad máx.</span><strong>${percentage(daily?.probability)}</strong></div>
-      <div class="today-reading">${icon('droplet', 21)}<span>Acumulado previsto</span><strong>${precipitation(daily?.precipitation)}</strong></div>
+      <div class="today-reading">${icon('clock', 21)}<span>Duración del día</span><strong>${daylightDuration(daily)}</strong></div>
+      <div class="today-reading">${icon('eye', 21)}<span>${visibilityLabel}</span><strong>${visibility}</strong></div>
     </div>
   </section>`;
 }
 
 function noticeMarkup() {
-  if (!weatherError && navigator.onLine && !storageError && status().type !== 'stale') return '';
+  if (!weatherError && navigator.onLine && !storageError && !cacheError && status().type !== 'stale') return '';
   const message = weatherError || (!navigator.onLine
     ? weather ? 'Sin conexión. Se conserva la última previsión de esta ubicación.' : 'Sin conexión y sin una previsión guardada para esta ubicación.'
     : weather && status().type === 'stale' ? 'La previsión guardada puede estar desactualizada.' : '');
-  return `<div class="notice" role="status">${icon('wifi-off', 19)}<span>${escape([message, storageError].filter(Boolean).join(' '))}</span>
-    ${navigator.onLine ? `<button type="button" class="action-button" data-refresh ${pending ? 'disabled' : ''}>Reintentar</button>` : ''}</div>`;
+  return `<div class="notice" role="status">${icon('wifi-off', 19)}<span>${escape([message, storageError, cacheError].filter(Boolean).join(' '))}</span>
+    ${navigator.onLine && message ? `<button type="button" class="action-button" data-refresh ${pending ? 'disabled' : ''}>Reintentar</button>` : ''}</div>`;
 }
 
 function emptyMarkup() {
@@ -220,8 +219,8 @@ function mountWeatherViews(detail) {
         ${detail || modules.temperature ? '<div id="temperature-panel"></div>' : ''}
       </div>` : ''}
       ${hasAside ? `<div class="dashboard-aside">
-        ${detail || modules.today ? todayMarkup() : ''}
         ${detail || modules.daily ? '<div id="daily-panel"></div>' : ''}
+        ${detail || modules.today ? todayMarkup() : ''}
       </div>` : ''}
     </div>` : emptyMarkup()}`;
 
@@ -257,7 +256,6 @@ function renderView() {
       onChange: next => {
         settings.alerts = next;
         persist();
-        renderNavigation();
       },
     });
   }
@@ -286,6 +284,13 @@ function tick() {
   else updateClock();
 }
 
+function scheduleClockTick() {
+  setTimeout(() => {
+    tick();
+    scheduleClockTick();
+  }, 10_000 - (Date.now() % 10_000));
+}
+
 function persist() {
   storageError = saveSettings(settings) ? '' : 'Este navegador no pudo guardar las preferencias.';
   return !storageError;
@@ -293,17 +298,14 @@ function persist() {
 
 function renderData({resetView = false} = {}) {
   renderHero();
-  renderNavigation();
   if (resetView || route === 'inicio' || route === 'detalle' || route === 'alertas') renderView();
 }
 
 function selectRoute(id, {focus = false} = {}) {
-  if (!views.some(([key]) => key === id)) return;
-  if (route === id) return;
+  if (!views.has(id) || route === id) return;
   route = id;
   history.pushState(null, '', `#${id}`);
-  renderNavigation();
-  renderView();
+  renderData({resetView: true});
   window.scrollTo(0, 0);
   if (focus) main.focus({preventScroll: true});
 }
@@ -313,11 +315,11 @@ function setLocation(next) {
   persist();
   weather = readWeather(next);
   weatherError = '';
+  cacheError = '';
   retryCount = 0;
   if (route === 'inicio') {
     renderData({resetView: true});
   } else {
-    renderHero();
     selectRoute('inicio', {focus: true});
   }
   void refreshWeather({replace: true});
@@ -325,8 +327,9 @@ function setLocation(next) {
 
 function scheduleRefresh(delay) {
   clearTimeout(retryTimer);
+  refreshAt = Date.now() + delay;
   retryTimer = setTimeout(() => {
-    void refreshWeather();
+    if (document.visibilityState === 'visible') void refreshWeather();
   }, delay);
 }
 
@@ -347,13 +350,12 @@ async function refreshWeather({replace = false} = {}) {
   const locationAtRequest = settings.location;
   const timeLimit = setTimeout(() => controller.abort(new DOMException('Tiempo de conexión agotado', 'TimeoutError')), 18_000);
   pending = true;
-  if (!weather) renderData();
+  if (weather) renderHero();
+  else renderData();
 
-  const airRequest = openMeteoProvider.getAirQuality(locationAtRequest, {signal}).catch(() => null);
   try {
     const forecast = await openMeteoProvider.getForecast(locationAtRequest, {signal});
     if (request !== controller) return;
-    if (weather?.airQuality) forecast.airQuality = weather.airQuality;
     weather = forecast;
     if (settings.location.timezone !== forecast.timezone) {
       settings.location = {...settings.location, timezone: forecast.timezone};
@@ -362,17 +364,8 @@ async function refreshWeather({replace = false} = {}) {
     weatherError = '';
     retryCount = 0;
     pending = false;
-    saveWeather(settings.location, weather);
+    cacheError = saveWeather(settings.location, weather) ? '' : 'El navegador no pudo guardar esta previsión para usarla sin conexión.';
     renderData();
-
-    const airQuality = await airRequest;
-    if (request !== controller) return;
-    if (airQuality && finite(airQuality.europeanAQI)) {
-      weather = {...weather, airQuality};
-      saveWeather(settings.location, weather);
-      const metrics = main.querySelector('.metrics-grid');
-      if (metrics) metrics.outerHTML = metricsMarkup();
-    }
   } catch (error) {
     if (request !== controller) return;
     weatherError = navigator.onLine
@@ -433,7 +426,7 @@ function renderSettings() {
           </form>
         </details>
         <div class="button-row">
-          <button type="button" class="action-button" data-locate>${icon('crosshair', 18)} Usar mi ubicación</button>
+          <button type="button" class="action-button" data-locate>${icon('crosshair', 18)} Detectar mi ubicación</button>
           <button type="button" class="action-button" data-add-favorite ${activeFavorite ? 'disabled' : ''}>${icon('star', 17)} ${activeFavorite ? 'Guardada en favoritas' : 'Guardar como favorita'}</button>
         </div>
         <p id="location-status" class="settings-status" role="status"></p>
@@ -468,6 +461,7 @@ function renderSettings() {
           ${valueField('Inicio del modo nocturno', 'nightStart', 'time', 'required')}
           ${valueField('Fin del modo nocturno', 'nightEnd', 'time', 'required')}
         </div>
+        ${checkField('Atenuar la interfaz en modo nocturno', 'dimAtNight', settings.dimAtNight)}
         <p>Si faltan datos de amanecer y atardecer se usa el horario nocturno configurado.</p>
       </section>
 
@@ -492,9 +486,13 @@ function renderSettings() {
         ${checkField('Condiciones actuales', 'metrics', settings.modules.metrics, true)}
         ${checkField('Lluvia en detalle', 'rain', settings.modules.rain, true)}
         ${checkField('Temperatura por horas', 'temperature', settings.modules.temperature, true)}
-        ${checkField('Previsión del día', 'today', settings.modules.today, true)}
+        ${checkField('Luz solar y visibilidad', 'today', settings.modules.today, true)}
         ${checkField('Próximos días', 'daily', settings.modules.daily, true)}
-        <button type="button" class="action-button" data-route="alertas">${icon('bell', 18)} Configurar alertas</button>
+        <div class="button-row">
+          <button type="button" class="action-button" data-route="detalle">${icon('chart', 18)} Detalle por horas</button>
+          <button type="button" class="action-button" data-route="radar">${icon('radar', 18)} Radar observado</button>
+          <button type="button" class="action-button" data-route="alertas">${icon('bell', 18)} Alertas</button>
+        </div>
       </section>
 
       <section class="settings-card">
@@ -588,7 +586,6 @@ function updateSetting(target) {
   if (key === 'interval') scheduleRefresh(settings.interval * 60_000);
   updateClock();
   renderHero();
-  renderNavigation();
 }
 
 app.addEventListener('change', event => {
@@ -638,7 +635,11 @@ app.addEventListener('click', async event => {
     locationStatus.textContent = 'Solicitando permiso para usar tu ubicación…';
     button.disabled = true;
     navigator.geolocation.getCurrentPosition(({coords}) => {
-      if (locationStatus.isConnected) setLocation({name: 'Ubicación del dispositivo', latitude: coords.latitude, longitude: coords.longitude});
+      if (locationStatus.isConnected) setLocation({
+        name: 'Ubicación del dispositivo',
+        latitude: Number(coords.latitude.toFixed(3)),
+        longitude: Number(coords.longitude.toFixed(3)),
+      });
     }, () => {
       if (locationStatus.isConnected) {
         button.disabled = false;
@@ -667,7 +668,6 @@ app.addEventListener('click', async event => {
     settings.station = true;
     persist();
     selectRoute('inicio');
-    renderHero();
     const message = await full;
     if (message && settings.station) {
       const note = document.createElement('p');
@@ -681,8 +681,7 @@ app.addEventListener('click', async event => {
     persist();
     station.exitFullscreen();
     renderHero();
-    renderNavigation();
-    navigation.querySelector('[aria-current="page"]')?.focus();
+    hero.querySelector('[data-hero-focus="navigation"]')?.focus({preventScroll: true});
   } else if ('install' in dataset && installPrompt) {
     const prompt = installPrompt;
     installPrompt = null;
@@ -698,8 +697,7 @@ window.addEventListener('hashchange', () => {
   const next = currentRoute();
   if (next === route) return;
   route = next;
-  renderNavigation();
-  renderView();
+  renderData({resetView: true});
   window.scrollTo(0, 0);
 });
 
@@ -715,8 +713,8 @@ window.addEventListener('offline', () => {
 
 window.addEventListener('online', () => {
   retryCount = 0;
-  renderData();
-  void refreshWeather();
+  if (document.visibilityState === 'visible') void refreshWeather();
+  else scheduleRefresh(0);
 });
 
 window.addEventListener('beforeinstallprompt', event => {
@@ -733,7 +731,7 @@ window.addEventListener('appinstalled', () => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     tick();
-    if (!weather || Date.now() - weather.fetchedAt >= settings.interval * 60_000) void refreshWeather();
+    if (navigator.onLine && Date.now() >= refreshAt) void refreshWeather();
   }
 });
 
@@ -760,6 +758,6 @@ renderSources();
 const cacheWait = weather ? settings.interval * 60_000 - (Date.now() - weather.fetchedAt) : 0;
 pending = navigator.onLine && cacheWait <= 0;
 renderData({resetView: true});
-setInterval(tick, 10_000);
+scheduleClockTick();
 if (navigator.onLine && cacheWait <= 0) void refreshWeather();
 if (navigator.onLine && cacheWait > 0) scheduleRefresh(cacheWait);
