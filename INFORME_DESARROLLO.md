@@ -34,7 +34,7 @@ Las rutas para los recursos, `start_url`, `scope` y el registro del Service Work
 
 El modo oscuro y la atenuación reducen la luminancia de la interfaz. El brillo físico del panel, el bloqueo de pantalla, el ahorro de batería y el cierre de aplicaciones dependen de Android y Chrome. Wake Lock puede perderse por batería baja, al dejar de estar visible o por decisión del sistema. El desplazamiento sutil reduce la permanencia de elementos en un mismo lugar y complementa las pausas de pantalla. El funcionamiento físico prolongado debe comprobarse en el teléfono. [Guía del Samsung Galaxy A32](GUIA_SAMSUNG_A32.md) · [Wake Lock](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API).
 
-La publicación está preparada para `main` y requiere que GitHub reciba el commit. La comprobación de escritura falló por falta de autenticación de GitHub en el entorno de trabajo, y la URL prevista devolvió HTTP 404 al consultarla el 4 de diciembre de 2026. La validación local y la comprobación del sitio publicado se identifican por separado en el informe de pruebas. [Informe de pruebas](INFORME_PRUEBAS.md) · [URL de GitHub Pages](https://juan0assanelli.github.io/meteo-argentina/).
+La API de GitHub confirmó que Pages publica desde `main` y `/`, con HTTPS obligatorio. El primer envío quedó bloqueado por la autenticación. La conexión posterior de GitHub confirmó el acceso de escritura. [Informe de pruebas](INFORME_PRUEBAS.md) · [URL de GitHub Pages](https://juan0assanelli.github.io/meteo-argentina/).
 
 ## Posibles mejoras de la v0.2.0
 

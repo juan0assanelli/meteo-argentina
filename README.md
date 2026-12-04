@@ -39,7 +39,7 @@ El panel usa HTML, CSS y módulos JavaScript estáticos. Node se usa para servir
 
 GitHub Pages está configurado para publicar `main` desde `/(root)`. Los archivos de la aplicación se sirven tal como están en el repositorio. `.nojekyll` indica a Pages que no procese los archivos con Jekyll. La publicación se activa cuando el commit de esta versión llega a `main`.
 
-El 4 de diciembre de 2026 la URL pública devolvía HTTP 404. La comprobación de escritura de Git falló por falta de autenticación en el entorno de trabajo. El estado de la publicación debe confirmarse después de que GitHub reciba el commit. [Repositorio](https://github.com/juan0assanelli/meteo-argentina) · [URL prevista](https://juan0assanelli.github.io/meteo-argentina/).
+La dirección de instalación en Chrome es la misma que la del sitio HTTPS. [Repositorio](https://github.com/juan0assanelli/meteo-argentina) · [Meteo Argentina en GitHub Pages](https://juan0assanelli.github.io/meteo-argentina/).
 
 ## Documentación
 
