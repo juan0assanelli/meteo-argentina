@@ -1,5 +1,12 @@
 # Historial de cambios
 
+## 0.1.1
+
+- Cabecera panorámica más amplia con temperatura, hora y extremos destacados.
+- Pronóstico compacto de las próximas seis horas justo debajo de la cabecera.
+- Humedad, viento, presión e índice UV reunidos en una franja secundaria.
+- Se conservan los gráficos detallados de lluvia y temperatura y la previsión diaria.
+
 ## v0.1.0 · 4 de diciembre de 2026
 
 - Primera versión con numeración de publicación para el repositorio de Meteo Argentina.

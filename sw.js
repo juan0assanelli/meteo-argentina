@@ -1,5 +1,5 @@
 // Incrementa esta versión al publicar cambios en los recursos precargados.
-const CACHE_VERSION = '0.1.0';
+const CACHE_VERSION = '0.1.1';
 const scope = new URL(self.registration.scope);
 const cachePrefix = `meteo-argentina:${scope.pathname}:`;
 const cacheName = `${cachePrefix}${CACHE_VERSION}`;

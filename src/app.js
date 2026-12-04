@@ -166,6 +166,23 @@ function metricsMarkup() {
   </section>`;
 }
 
+function hourlyStripMarkup() {
+  const upcoming = weather.hourly
+    .filter(hour => hour.time >= Date.now() - 3_600_000 && finite(hour.temperature))
+    .slice(0, 6);
+  if (!upcoming.length) return '';
+  return `<section class="hourly-strip" aria-labelledby="hourly-strip-title">
+    <div class="section-heading">${icon('clock', 22)}<h2 id="hourly-strip-title">Pronóstico por hora</h2></div>
+    <div class="hourly-strip-list">
+      ${upcoming.map(hour => `<div class="hourly-strip-item">
+        <time datetime="${new Date(hour.time).toISOString()}">${time(hour.time)}</time>
+        ${weatherIcon(hour.weatherCode, {night: hour.isDay === false, size: 37})}
+        <strong>${temperatureText(hour.temperature)}</strong>
+      </div>`).join('')}
+    </div>
+  </section>`;
+}
+
 function daylightDuration(day) {
   if (!finite(day?.sunrise) || !finite(day?.sunset) || day.sunset < day.sunrise) return '—';
   const minutes = Math.round((day.sunset - day.sunrise) / 60_000);
@@ -212,6 +229,7 @@ function mountWeatherViews(detail) {
   const hasAside = detail || modules.today || modules.daily;
   main.innerHTML = `${noticeMarkup()}
     ${detail ? `<div class="page-heading">${icon('chart', 28)}<h1>Detalle meteorológico</h1></div>` : ''}
+    ${!detail && weather && modules.temperature ? hourlyStripMarkup() : ''}
     ${detail || modules.metrics ? metricsMarkup() : ''}
     ${weather ? `<div class="dashboard-grid ${hasMain && hasAside ? '' : 'dashboard-single'}">
       ${hasMain ? `<div class="dashboard-main">
